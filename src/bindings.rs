@@ -71,6 +71,13 @@ pub fn uc_afl_fuzz_custom(
 fn unicornafl(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(uc_afl_fuzz, m)?)?;
     m.add_function(wrap_pyfunction!(uc_afl_fuzz_custom, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_toggle, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_max, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_min, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_set, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_inc, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_xor_state, m)?)?;
+    m.add_function(wrap_pyfunction!(uc_afl_ijon_reset_state, m)?)?;
     m.add("UC_AFL_RET_OK", uc_afl_ret::UC_AFL_RET_OK as i32)?;
     m.add("UC_AFL_RET_ERROR", uc_afl_ret::UC_AFL_RET_ERROR as i32)?;
     m.add("UC_AFL_RET_CHILD", uc_afl_ret::UC_AFL_RET_CHILD as i32)?;
@@ -91,4 +98,39 @@ fn unicornafl(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UC_AFL_RET_LIBAFL", uc_afl_ret::UC_AFL_RET_LIBAFL as i32)?;
     m.add("UC_AFL_RET_FFI", uc_afl_ret::UC_AFL_RET_FFI as i32)?;
     Ok(())
+}
+
+#[pyfunction]
+fn uc_afl_ijon_toggle(enabled: bool) {
+    crate::ijon::uc_afl_ijon_toggle(enabled);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_max(address: u32, value: u64) {
+    crate::ijon::uc_afl_ijon_max(address, value);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_min(address: u32, value: u64) {
+    crate::ijon::uc_afl_ijon_min(address, value);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_set(address: u32, value: u32) {
+    crate::ijon::uc_afl_ijon_set(address, value);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_inc(address: u32, value: u32) {
+    crate::ijon::uc_afl_ijon_inc(address, value);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_xor_state(value: u32) {
+    crate::ijon::uc_afl_ijon_xor_state(value);
+}
+
+#[pyfunction]
+fn uc_afl_ijon_reset_state() {
+    crate::ijon::uc_afl_ijon_reset_state();
 }

@@ -1,9 +1,15 @@
 use std::{
+    ffi::CString,
+    fs::File,
     io::{PipeReader, PipeWriter},
-    os::fd::AsFd,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd},
+    sync::OnceLock,
 };
 
-use libafl_bolts::os::{ChildHandle, ForkResult};
+use libafl_bolts::{
+    os::{ChildHandle, ForkResult},
+    shmem::{ShMem, ShMemId, ShMemProvider},
+};
 use libafl_targets::ForkserverParent;
 use log::{error, trace};
 use nix::{
@@ -12,6 +18,147 @@ use nix::{
 };
 
 use crate::{executor::UnicornAflExecutor, uc_afl_ret};
+
+pub(crate) struct AflSharedRegion {
+    pub(crate) pointer: *mut u8,
+    pub(crate) length: usize,
+}
+
+fn map_ijon_file(file: File, requested_size: usize) -> Result<AflSharedRegion, libafl::Error> {
+    let actual_size = usize::try_from(file.metadata()?.len())
+        .map_err(|_| libafl::Error::illegal_argument("shared map is too large"))?;
+    let length = requested_size.min(actual_size);
+    if length == 0 {
+        return Err(libafl::Error::illegal_argument("empty shared map"));
+    }
+    let pointer = unsafe {
+        nix::libc::mmap(
+            std::ptr::null_mut(),
+            length,
+            nix::libc::PROT_READ | nix::libc::PROT_WRITE,
+            nix::libc::MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if pointer == nix::libc::MAP_FAILED {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(AflSharedRegion {
+        pointer: pointer.cast(),
+        length,
+    })
+}
+
+/// Attach a process-lifetime AFL map, accepting inherited descriptors or legacy IDs.
+pub(crate) fn map_ijon_region(
+    provider: &mut impl ShMemProvider,
+    id_variable: &str,
+    fd_variable: &str,
+    requested_size: usize,
+) -> Result<AflSharedRegion, libafl::Error> {
+    if let Ok(value) = std::env::var(fd_variable) {
+        let descriptor = value
+            .parse::<i32>()
+            .ok()
+            .filter(|descriptor| *descriptor >= 0)
+            .ok_or_else(|| libafl::Error::illegal_argument(format!("Invalid {fd_variable}")))?;
+        let file = File::from(unsafe { BorrowedFd::borrow_raw(descriptor) }.try_clone_to_owned()?);
+        return map_ijon_file(file, requested_size);
+    }
+
+    let id = std::env::var(id_variable)
+        .map_err(|_| libafl::Error::illegal_argument(format!("Missing {id_variable}")))?;
+    if id.starts_with('/') {
+        let name = CString::new(id)
+            .map_err(|_| libafl::Error::illegal_argument(format!("Invalid {id_variable}")))?;
+        let descriptor = unsafe { nix::libc::shm_open(name.as_ptr(), nix::libc::O_RDWR, 0o600) };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        return map_ijon_file(unsafe { File::from_raw_fd(descriptor) }, requested_size);
+    }
+    let mut length = requested_size;
+    #[cfg(target_os = "linux")]
+    {
+        let segment = id
+            .parse::<i32>()
+            .map_err(|_| libafl::Error::illegal_argument(format!("Invalid {id_variable}")))?;
+        let mut metadata = std::mem::MaybeUninit::<nix::libc::shmid_ds>::uninit();
+        if unsafe { nix::libc::shmctl(segment, nix::libc::IPC_STAT, metadata.as_mut_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        length = length.min(unsafe { metadata.assume_init() }.shm_segsz as usize);
+    }
+    if length == 0 {
+        return Err(libafl::Error::illegal_argument("empty shared map"));
+    }
+    let memory = provider.shmem_from_id_and_size(ShMemId::from_string(&id), length)?;
+    let mut memory = std::mem::ManuallyDrop::new(memory);
+    Ok(AflSharedRegion {
+        pointer: memory.as_mut_ptr(),
+        length,
+    })
+}
+
+pub(crate) fn start_ijon_forkserver(
+    parent: &mut impl ForkserverParent,
+) -> Result<libafl_targets::ForkserverState, libafl::Error> {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return Err(libafl::Error::illegal_state("forkserver has been started before"));
+    }
+    let read_fd = unsafe { BorrowedFd::borrow_raw(198) };
+    let write_fd = unsafe { BorrowedFd::borrow_raw(199) };
+    let connected = {
+        let Ok(writer) = write_fd.try_clone_to_owned() else {
+            return Ok(libafl_targets::ForkserverState::NoAfl);
+        };
+        let mut writer = File::from(writer);
+        let mut reader = File::from(read_fd.try_clone_to_owned()?);
+        #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+        let tokens = &[];
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+        let tokens = unsafe {
+            let start = libafl_targets::coverage::__token_start;
+            let stop = libafl_targets::coverage::__token_stop;
+            if start.is_null() || stop.is_null() || start == stop {
+                &[]
+            } else {
+                std::slice::from_raw_parts(start, stop.offset_from(start) as usize)
+            }
+        };
+        crate::ijon::handshake(
+            &mut reader,
+            &mut writer,
+            unsafe { libafl_targets::__afl_map_size as u32 },
+            unsafe { libafl_targets::SHM_FUZZING == 1 },
+            tokens,
+        )?
+    };
+    if !connected {
+        return Ok(libafl_targets::ForkserverState::NoAfl);
+    }
+    parent.pre_fuzzing()?;
+    loop {
+        let was_killed = read_u32_from_fd(read_fd)
+            .map_err(|_| libafl::Error::illegal_state("read from AFL++ tool"))?;
+        match parent.spawn_child(was_killed != 0)? {
+            ForkResult::Child => {
+                let _ = nix::unistd::close(198);
+                let _ = nix::unistd::close(199);
+                return Ok(libafl_targets::ForkserverState::Child);
+            }
+            ForkResult::Parent(child) => {
+                write_u32_to_fd(write_fd, child.pid as u32)
+                    .map_err(|_| libafl::Error::illegal_state("write child PID to AFL++"))?;
+            }
+        }
+        let status = parent.handle_child_requests()?;
+        write_u32_to_fd(write_fd, status as u32)
+            .map_err(|_| libafl::Error::illegal_state("write status to AFL++"))?;
+    }
+}
 
 fn write_to_fd(fd: impl AsFd, message: &[u8]) -> Result<(), uc_afl_ret> {
     let bytes_written =
@@ -307,4 +454,37 @@ fn get_valid_wifsignaled() -> i32 {
     }
 
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_mapping_never_exceeds_backing_size() {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "unicornafl-ijon-{}-{timestamp}",
+            std::process::id()
+        ));
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.set_len(64).unwrap();
+        let region = map_ijon_file(file, 135168).unwrap();
+        assert_eq!(region.length, 64);
+        unsafe {
+            *region.pointer.add(63) = 42;
+            assert_eq!(*region.pointer.add(63), 42);
+            assert_eq!(nix::libc::munmap(region.pointer.cast(), region.length), 0);
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 64);
+        std::fs::remove_file(path).unwrap();
+    }
 }

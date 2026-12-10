@@ -15,6 +15,7 @@ pub mod executor;
 mod forkserver;
 pub mod harness;
 pub mod hash;
+pub mod ijon;
 pub mod target;
 
 #[allow(non_camel_case_types)]

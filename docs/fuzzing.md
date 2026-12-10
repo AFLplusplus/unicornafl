@@ -63,6 +63,73 @@ To use CMPCOV mode, you should specify `UNICORN_AFL_CMPCOV=1` environment in `af
 
 To use CMPLOG mode, you can just add `-c 0` option to `afl-fuzz`.
 
+## IJON (AFL++ Forkserver Only)
+
+Set `UNICORN_AFL_IJON=1` when running an IJON-capable AFL++ version:
+
+```shell
+UNICORN_AFL_IJON=1 afl-fuzz -i input -o output -- ./your-harness
+```
+
+For Python or dynamically linked C/C++ harnesses, add `-U` as usual.
+No guest binary recompilation is required: call the feedback functions from
+your harness callbacks or Unicorn hooks.
+
+The APIs are available in Rust under `unicornafl::ijon`, in the C header,
+and as top-level Python imports:
+
+| Function | Feedback |
+| --- | --- |
+| `uc_afl_ijon_toggle(enabled)` | Enable or disable all AFL feedback writes without clearing recorded feedback |
+| `uc_afl_ijon_max(site, value)` | Maximize an unsigned 64-bit value |
+| `uc_afl_ijon_min(site, value)` | Minimize an unsigned 64-bit value |
+| `uc_afl_ijon_set(site, value)` | Record a 32-bit value as synthetic coverage |
+| `uc_afl_ijon_inc(site, value)` | Increment its wrapping 8-bit hit counter |
+| `uc_afl_ijon_xor_state(value)` | XOR a 32-bit state into subsequent edge coverage |
+| `uc_afl_ijon_reset_state()` | Reset the state without discarding feedback |
+
+Choose stable 32-bit site IDs, such as guest instruction addresses truncated
+to 32 bits. Max/min use AFL++'s 512 hashed slots; set/inc use a separate
+65,536-byte coverage region. Collisions are possible, just as in AFL++.
+The values supplied to max/min are unsigned.
+
+For example, a Python hook can observe a guest register:
+
+```python
+from unicornafl import UC_HOOK_CODE, uc_afl_ijon_max
+from unicorn.x86_const import UC_X86_REG_EAX
+
+def track_value(uc, address, size, data):
+    uc_afl_ijon_max(0x1234, uc.reg_read(UC_X86_REG_EAX))
+
+uc.hook_add(UC_HOOK_CODE, track_value, begin=0x1234, end=0x1234)
+```
+
+Feedback is enabled only in a child created after the AFL++ forkserver
+handshake. It is inactive in the parent, standalone runs, and direct LibAFL
+executor usage. Hooks must run on the fuzzing thread. State resets before
+each persistent input's placement callback; max feedback is left for AFL++
+to manage. `uc_afl_ijon_toggle(false)` disables edge, CMPCOV, CMPLOG, and IJON
+ feedback until re-enabled without clearing recorded feedback. The default is
+enabled. Existing map contents and IJON state are preserved while disabled.
+`AFL_NO_IJON=1` overrides `UNICORN_AFL_IJON`.
+
+IJON uses 65,536 ordinary coverage bytes by default, plus 65,536 set/inc
+bytes and 4,096 max/min bytes. The forkserver reports the complete 135,168-byte
+map to AFL++. To change the ordinary coverage region, set
+`UNICORN_AFL_IJON_MAP_SIZE` to a power of two of at least 64 bytes. It is
+deliberately independent of `AFL_MAP_SIZE`, which AFL++ may change when
+negotiating the enlarged map. `AFL_DUMP_MAP_SIZE=1` reports the complete size.
+The default non-IJON map layout and forkserver path are unchanged.
+
+The included Rust sample reports the emulated input register through a code
+hook when IJON is enabled. For example, to use four persistent inputs per child:
+
+```shell
+UNICORN_AFL_IJON=1 afl-fuzz -i input -o output -g 8 -G 8 -- \
+    ./target/release/examples/sample @@ true 4
+```
+
 ## Which language should I choose to use?
 
 The language to choose may have a little affect on the throughput of fuzzing, while you should keep in mind that the main overhead is the target itself.

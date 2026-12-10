@@ -1,0 +1,182 @@
+diff --git a/src/afl-forkserver.c b/src/afl-forkserver.c
+index 1775728..7518d85 100644
+--- a/src/afl-forkserver.c
++++ b/src/afl-forkserver.c
+@@ -2411,8 +2411,7 @@ void afl_fsrv_resize_mapsize(afl_forkserver_t *fsrv, void *shm_p,
+                              char **use_argv, u32 map_size,
+                              volatile u8 *stop_soon, bool unicorn_mode) {
+ 
+-  if (!fsrv->cs_mode && (!fsrv->qemu_mode || fsrv->qemu_bridge) &&
+-      !unicorn_mode) {
++  if (!fsrv->cs_mode && (!fsrv->qemu_mode || fsrv->qemu_bridge)) {
+ 
+     if (map_size <= DEFAULT_SHMEM_SIZE) {
+ 
+@@ -2427,7 +2426,9 @@ void afl_fsrv_resize_mapsize(afl_forkserver_t *fsrv, void *shm_p,
+ 
+     char vbuf[16];
+     snprintf(vbuf, sizeof(vbuf), "%u", fsrv->map_size);
+-    setenv("AFL_MAP_SIZE", vbuf, 1);
++    if (!unicorn_mode) {
++      setenv("AFL_MAP_SIZE", vbuf, 1);
++    }
+ 
+     u32 new_map_size =
+         afl_fsrv_get_mapsize(fsrv, use_argv, stop_soon,
+diff --git a/src/afl-fuzz.c b/src/afl-fuzz.c
+index b392acd..021b527 100644
+--- a/src/afl-fuzz.c
++++ b/src/afl-fuzz.c
+@@ -2849,8 +2849,7 @@ void afl_alloc_shared_memory(afl_state_t *afl) {
+ 
+   }
+ 
+-  if (afl->non_instrumented_mode || afl->fsrv.frida_mode || afl->fsrv.cs_mode ||
+-      afl->unicorn_mode) {
++  if (afl->non_instrumented_mode || afl->fsrv.frida_mode || afl->fsrv.cs_mode) {
+ 
+     afl->map_size = afl->fsrv.real_map_size = afl->fsrv.map_size = MAP_SIZE;
+     afl_resize_map_buffers(afl, afl->map_size, MAP_SIZE);
+@@ -2875,7 +2874,7 @@ void afl_alloc_shared_memory(afl_state_t *afl) {
+ 
+   #endif
+ 
+-  if (!afl->non_instrumented_mode && !afl->unicorn_mode &&
++  if (!afl->non_instrumented_mode &&
+       !afl->fsrv.frida_mode && !afl->fsrv.cs_mode &&
+       !afl->afl_env.afl_skip_bin_check) {
+ 
+@@ -2884,7 +2883,9 @@ void afl_alloc_shared_memory(afl_state_t *afl) {
+       afl->fsrv.map_size = DEFAULT_SHMEM_SIZE;  // dummy temporary value
+       char vbuf[16];
+       snprintf(vbuf, sizeof(vbuf), "%u", DEFAULT_SHMEM_SIZE);
+-      setenv("AFL_MAP_SIZE", vbuf, 1);
++      if (!afl->unicorn_mode) {
++        setenv("AFL_MAP_SIZE", vbuf, 1);
++      }
+ 
+     }
+ 
+@@ -3044,14 +3045,16 @@ void afl_alloc_shared_memory(afl_state_t *afl) {
+            afl->san_fsrvs[i].map_size < afl->map_size) &&
+           !afl->non_instrumented_mode &&
+           (!afl->fsrv.qemu_mode || afl->fsrv.qemu_bridge) &&
+-          !afl->fsrv.frida_mode && !afl->unicorn_mode && !afl->fsrv.cs_mode &&
++          !afl->fsrv.frida_mode && !afl->fsrv.cs_mode &&
+           !afl->afl_env.afl_skip_bin_check) {
+ 
+         afl->san_fsrvs[i].map_size =
+             MAX(afl->map_size, (u32)DEFAULT_SHMEM_SIZE);
+         char vbuf[16];
+         snprintf(vbuf, sizeof(vbuf), "%u", afl->san_fsrvs[i].map_size);
+-        setenv("AFL_MAP_SIZE", vbuf, 1);
++        if (!afl->unicorn_mode) {
++          setenv("AFL_MAP_SIZE", vbuf, 1);
++        }
+ 
+       }
+ 
+@@ -3137,13 +3140,15 @@ void afl_alloc_shared_memory(afl_state_t *afl) {
+          afl->cmplog_fsrv.map_size < afl->map_size) &&
+         !afl->non_instrumented_mode &&
+         (!afl->fsrv.qemu_mode || afl->fsrv.qemu_bridge) &&
+-        !afl->fsrv.frida_mode && !afl->unicorn_mode && !afl->fsrv.cs_mode &&
++        !afl->fsrv.frida_mode && !afl->fsrv.cs_mode &&
+         !afl->afl_env.afl_skip_bin_check) {
+ 
+       afl->cmplog_fsrv.map_size = MAX(afl->map_size, (u32)DEFAULT_SHMEM_SIZE);
+       char vbuf[16];
+       snprintf(vbuf, sizeof(vbuf), "%u", afl->cmplog_fsrv.map_size);
+-      setenv("AFL_MAP_SIZE", vbuf, 1);
++      if (!afl->unicorn_mode) {
++        setenv("AFL_MAP_SIZE", vbuf, 1);
++      }
+ 
+     }
+ 
+diff --git a/test/test-ijon-complete.sh b/test/test-ijon-complete.sh
+index dea4dc4..42484c5 100755
+--- a/test/test-ijon-complete.sh
++++ b/test/test-ijon-complete.sh
+@@ -50,6 +50,62 @@ else
+ fi
+ rm -f compilation.log
+ 
++echo "[*] Testing IJON forkserver initialization with -U..."
++ijon_unicorn_dir=$(mktemp -d)
++for mode in pcguard legacy; do
++    if ! env -u AFL_MAP_SIZE -u AFL_NO_IJON -u AFL_SKIP_BIN_CHECK \
++        -u AFL_NO_FORKSRV AFL_NO_UI=1 AFL_SKIP_CPUFREQ=1 AFL_NO_AFFINITY=1 \
++        AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
++        ../afl-fuzz -U -i test-input -o "$ijon_unicorn_dir/$mode" \
++        -V 1 -m none -- "./test-ijon-$mode" \
++        >"$ijon_unicorn_dir/$mode.log" 2>&1; then
++        cat "$ijon_unicorn_dir/$mode.log"
++        rm -rf "$ijon_unicorn_dir"
++        exit 1
++    fi
++done
++if ! ../afl-showmap -U -q -i test-input \
++    -o "$ijon_unicorn_dir/maps" -- ./test-ijon-pcguard \
++    >"$ijon_unicorn_dir/showmap.log" 2>&1; then
++    cat "$ijon_unicorn_dir/showmap.log"
++    rm -rf "$ijon_unicorn_dir"
++    exit 1
++fi
++if ! grep -q 'IJON map:' "$ijon_unicorn_dir/pcguard.log" ||
++    ! test -d "$ijon_unicorn_dir/pcguard/default/ijon_max" ||
++    ! test -n "$(find "$ijon_unicorn_dir/pcguard/default/ijon_max" \
++        -type f -name '[0-9]*' -size +0c -print -quit)"; then
++    cat "$ijon_unicorn_dir/pcguard.log"
++    echo "IJON max feedback was not initialized or saved with -U"
++    rm -rf "$ijon_unicorn_dir"
++    exit 1
++fi
++if grep -q 'Using IJON feature' "$ijon_unicorn_dir/legacy.log"; then
++    cat "$ijon_unicorn_dir/legacy.log"
++    echo "Non-IJON target incorrectly enabled IJON with -U"
++    rm -rf "$ijon_unicorn_dir"
++    exit 1
++fi
++echo "[*] Testing IJON fastresume restart with -U..."
++if ! env -u AFL_MAP_SIZE -u AFL_NO_IJON -u AFL_SKIP_BIN_CHECK \
++    -u AFL_NO_FORKSRV AFL_NO_UI=1 AFL_SKIP_CPUFREQ=1 AFL_NO_AFFINITY=1 \
++    AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
++    ../afl-fuzz -U -i - -o "$ijon_unicorn_dir/pcguard" \
++    -V 1 -m none -- "./test-ijon-pcguard" \
++    >"$ijon_unicorn_dir/restart.log" 2>&1; then
++    cat "$ijon_unicorn_dir/restart.log"
++    rm -rf "$ijon_unicorn_dir"
++    exit 1
++fi
++if ! grep -q 'Ignoring IJON fastresume in Unicorn mode' \
++    "$ijon_unicorn_dir/restart.log"; then
++    cat "$ijon_unicorn_dir/restart.log"
++    echo "IJON fastresume fallback was not used with -U"
++    rm -rf "$ijon_unicorn_dir"
++    exit 1
++fi
++rm -rf "$ijon_unicorn_dir"
++\c
+ echo "$GREY[*] 4. Testing coverage ID differentiation..."
+ 
+ # Create simple test input
+diff --git a/src/afl-fuzz.c b/src/afl-fuzz.c
+--- a/src/afl-fuzz.c
++++ b/src/afl-fuzz.c
+@@ -3310,3 +3310,15 @@ void afl_load_seeds(afl_state_t *afl) {
+ 
++  if (afl->unicorn_mode && afl->fsrv.use_ijon && afl->fast_resume) {
++
++    WARNF("Ignoring IJON fastresume in Unicorn mode; rebuilding state from "
++          "the queue.");
++    afl->afl_env.afl_no_fastresume = 1;
++    afl->fast_resume = 0;
++    afl->is_ijon_fastresume = 0;
++    clear_saved_ijon_state();
++    ZLIBCLOSE(afl->fr_fd);
++
++  }
++
+     if (unlikely(afl->fast_resume)) {
+ 

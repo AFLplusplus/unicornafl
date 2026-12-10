@@ -66,7 +66,9 @@ where
     }
     unsafe {
         std::ptr::write_bytes(EDGES_MAP_PTR, 0, executor.uc.get_data().map_size() as usize);
-        std::ptr::write_volatile(EDGES_MAP_PTR, 1);
+        if crate::ijon::feedback_enabled() {
+            std::ptr::write_volatile(EDGES_MAP_PTR, 1);
+        }
     }
 
     let input_str;

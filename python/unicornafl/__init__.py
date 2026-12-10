@@ -5,6 +5,15 @@ from unicorn import *
 # unicorn bindings, we won't load a duplicate one.
 from unicornafl.unicornafl import uc_afl_fuzz as uc_afl_fuzz_impl
 from unicornafl.unicornafl import uc_afl_fuzz_custom as uc_afl_fuzz_custom_impl
+from unicornafl.unicornafl import (
+    uc_afl_ijon_toggle,
+    uc_afl_ijon_max,
+    uc_afl_ijon_min,
+    uc_afl_ijon_set,
+    uc_afl_ijon_inc,
+    uc_afl_ijon_xor_state,
+    uc_afl_ijon_reset_state,
+)
 from unicornafl.unicornafl import UC_AFL_RET_OK, \
     UC_AFL_RET_ERROR, \
     UC_AFL_RET_CHILD, \

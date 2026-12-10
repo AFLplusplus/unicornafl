@@ -58,11 +58,68 @@ pub fn child_fuzz<'a, D: 'a>(
         trace!("{:?}={:?}", env, val);
     }
 
+    let ijon_enabled = crate::ijon::requested();
+    let coverage_size = uc.get_data().map_size();
+    let map_size = if ijon_enabled {
+        if !coverage_size.is_power_of_two() || coverage_size < 64 {
+            return Err(uc_afl_ret::UC_AFL_RET_ERROR);
+        }
+        if let Ok(value) = std::env::var("UNICORN_AFL_IJON_MAP_SIZE") {
+            if value.parse::<u32>().is_err() {
+                return Err(uc_afl_ret::UC_AFL_RET_ERROR);
+            }
+        }
+        crate::ijon::total_map_size(coverage_size).ok_or(uc_afl_ret::UC_AFL_RET_ERROR)?
+    } else {
+        coverage_size
+    };
+    if ijon_enabled && std::env::var_os("AFL_DUMP_MAP_SIZE").is_some() {
+        println!("{map_size}");
+        std::process::exit(0);
+    }
+
     let mut shmem_provider = UnixShMemProvider::new()?;
 
     trace!("Mapping both input shm and coverage shm...");
-    let has_afl = libafl_targets::map_input_shared_memory(&mut shmem_provider).is_ok()
-        && libafl_targets::map_shared_memory(&mut shmem_provider).is_ok();
+    let mut ijon_map_length = 0;
+    let has_afl = if ijon_enabled
+        && (std::env::var_os("__AFL_SHM_ID").is_some()
+            || std::env::var_os("__AFL_SHM_FD").is_some())
+        && (std::env::var_os("__AFL_SHM_FUZZ_ID").is_some()
+            || std::env::var_os("__AFL_SHM_FUZZ_FD").is_some())
+    {
+        let input_size = std::env::var("__AFL_SHM_FUZZ_MAP_SIZE")
+            .ok()
+            .map(|value| value.parse::<usize>())
+            .transpose()
+            .map_err(|_| uc_afl_ret::UC_AFL_RET_ERROR)?
+            .unwrap_or((1 << 20) + size_of::<u32>());
+        let input = crate::forkserver::map_ijon_region(
+            &mut shmem_provider,
+            "__AFL_SHM_FUZZ_ID",
+            "__AFL_SHM_FUZZ_FD",
+            input_size,
+        )?;
+        if input.length < size_of::<u32>() {
+            return Err(uc_afl_ret::UC_AFL_RET_ERROR);
+        }
+        let coverage = crate::forkserver::map_ijon_region(
+            &mut shmem_provider,
+            "__AFL_SHM_ID",
+            "__AFL_SHM_FD",
+            map_size as usize,
+        )?;
+        ijon_map_length = coverage.length;
+        unsafe {
+            libafl_targets::INPUT_LENGTH_PTR = input.pointer.cast();
+            libafl_targets::INPUT_PTR = input.pointer.add(size_of::<u32>());
+            EDGES_MAP_PTR = coverage.pointer;
+        }
+        true
+    } else {
+        libafl_targets::map_input_shared_memory(&mut shmem_provider).is_ok()
+            && libafl_targets::map_shared_memory(&mut shmem_provider).is_ok()
+    };
 
     trace!("AFL detected: {has_afl}");
     if input_file.is_some() && has_afl {
@@ -82,9 +139,8 @@ pub fn child_fuzz<'a, D: 'a>(
         // thus no need to setup INPUT_PTR and INPUT_LENGTH_PTR
     }
     if has_afl || run_once_if_no_afl_present {
-        let map_size = uc.get_data().map_size();
         unsafe {
-            __afl_map_size = map_size as usize;
+            __afl_map_size = if has_afl { map_size } else { coverage_size } as usize;
             SHM_FUZZING = 1;
         }
         debug!("Map size is: {map_size}");
@@ -106,7 +162,28 @@ pub fn child_fuzz<'a, D: 'a>(
         // will take effect.
         let cmp_policy;
         let has_cmplog = std::env::var("___AFL_EINS_ZWEI_POLIZEI___").is_ok()
-            && libafl_targets::map_cmplog_shared_memory(&mut shmem_provider).is_ok();
+            && if ijon_enabled && has_afl {
+                let required_size = size_of::<libafl_targets::cmps::AflppCmpLogMap>();
+                crate::forkserver::map_ijon_region(
+                    &mut shmem_provider,
+                    "__AFL_CMPLOG_SHM_ID",
+                    "__AFL_CMPLOG_SHM_FD",
+                    required_size,
+                )
+                .map(|region| {
+                    if region.length < required_size {
+                        return false;
+                    }
+                    unsafe {
+                        libafl_targets::cmps::CMPLOG_MAP_PTR = region.pointer.cast();
+                        libafl_targets::cmps::EXTENDED_CMPLOG_MAP_PTR = region.pointer.cast();
+                    }
+                    true
+                })
+                .unwrap_or(false)
+            } else {
+                libafl_targets::map_cmplog_shared_memory(&mut shmem_provider).is_ok()
+            };
         let has_cmpcov = std::env::var("UNICORN_AFL_CMPCOV").is_ok();
         if has_cmplog {
             if has_cmpcov {
@@ -139,7 +216,23 @@ pub fn child_fuzz<'a, D: 'a>(
             cmp_policy,
         )?;
         let mut forkserver_parent = crate::forkserver::UnicornAflForkserverParent::new(executor);
-        libafl_targets::start_forkserver(&mut forkserver_parent)?;
+        let forkserver_state = if ijon_enabled && has_afl {
+            crate::forkserver::start_ijon_forkserver(&mut forkserver_parent)?
+        } else {
+            libafl_targets::start_forkserver(&mut forkserver_parent)?
+        };
+        let _ijon_binding = if ijon_enabled
+            && has_afl
+            && matches!(forkserver_state, libafl_targets::ForkserverState::Child)
+        {
+            if ijon_map_length < map_size as usize {
+                error!("AFL++ shared map is too small for IJON: need {map_size} bytes");
+                return Err(uc_afl_ret::UC_AFL_RET_ERROR);
+            }
+            Some(unsafe { crate::ijon::ForkserverBinding::new(EDGES_MAP_PTR, coverage_size) })
+        } else {
+            None
+        };
         let mut executor = forkserver_parent.executor;
         let input_file = if has_afl { None } else { input_file };
         if let Err(e) = crate::harness::forkserver_run_harness(&mut executor, input_file, iters) {
