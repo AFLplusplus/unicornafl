@@ -26,7 +26,12 @@ struct HookState {
 }
 
 fn get_afl_map_size() -> u32 {
-    std::env::var("AFL_MAP_SIZE")
+    let variable = if crate::ijon::requested() {
+        "UNICORN_AFL_IJON_MAP_SIZE"
+    } else {
+        "AFL_MAP_SIZE"
+    };
+    std::env::var(variable)
         .ok()
         .and_then(|sz| sz.parse::<u32>().ok())
         .unwrap_or(1 << 16) // MAP_SIZE
@@ -81,10 +86,14 @@ impl<D> UnicornFuzzData<D> {
     /// Clear hook state. Always call this method before each execution
     pub(crate) fn clear_prev_loc(&mut self) {
         self.hook_state.prev_loc = 0;
+        crate::ijon::uc_afl_ijon_reset_state();
     }
 }
 
 unsafe fn update_coverage(idx: usize) {
+    if !crate::ijon::feedback_enabled() {
+        return;
+    }
     unsafe {
         let loc = EDGES_MAP_PTR.byte_add(idx);
         let prev = *loc;
@@ -105,7 +114,7 @@ fn hook_code_coverage<'a, D: 'a>(
     _size: u32,
 ) {
     let state = &mut uc.get_data_mut().hook_state;
-    let cur_loc = afl_hash_ip(address) & (state.map_size - 1);
+    let cur_loc = (afl_hash_ip(address) ^ crate::ijon::state()) & (state.map_size - 1);
     trace!(
         "Coverage address={:x} prev={:x} cur_loc={:x}",
         address, state.prev_loc, cur_loc
@@ -195,6 +204,9 @@ fn hook_opcode_cmplog<'a, D: 'a>(
     arg2: u64,
     size: usize,
 ) {
+    if !crate::ijon::feedback_enabled() {
+        return;
+    }
     let state = &uc.get_data().hook_state;
     let cur_loc = afl_hash_ip(address) & (state.map_size - 1);
     let k = cur_loc as usize & (CMPLOG_MAP_W - 1);

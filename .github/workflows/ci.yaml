@@ -74,6 +74,22 @@ jobs:
       run: |
         mkdir ./input && echo 'a' > ./input/a
 
+    - name: 'IJON forkserver persistent smoke test'
+      run: |
+        mkdir ./input-ijon
+        printf '\001\000\000\000\000\000\000\000' > ./input-ijon/seed
+        ./AFLplusplus/afl-fuzz -i ./input-ijon -o ./output-ijon -g 8 -G 8 -V 5 -- ./target/release/examples/sample @@ true 4
+        if ! find ./output-ijon/default -type f -name 0 -size +0c | grep -q .; then
+          cat ./output-ijon/default/fuzzer_stats
+          exit 1
+        fi
+      env:
+        UNICORN_AFL_IJON: 1
+        AFL_NO_UI: 1
+        AFL_NO_CRASH_README: 1
+        AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: 1
+        AFL_SKIP_CPUFREQ: 1
+
     - name: '🚧 Fuzz 4-byte cmplog for 60 seconds'
       run: |
         ./AFLplusplus/afl-fuzz -i ./input -o ./output-4 -b 1 -g 4 -G 4 -V 60 -c 0 -- ./target/release/examples/sample @@

@@ -8,6 +8,7 @@ fn place_input_cb<'a>(
     input: &[u8],
     _persistent_round: u64,
 ) -> bool {
+    uc.set_pc(0x1000).expect("fail to reset pc");
     // The mode we specified in the command line
     let do_x86_64 = uc.get_data().user_data;
     if do_x86_64 {
@@ -41,6 +42,10 @@ fn main() {
     let input_file = std::env::args().nth(1);
     // If we have a second arguments, solve 8 bytes magic intead, which is more difficult.
     let do_x86_64 = std::env::args().nth(2).is_some();
+    let persistent_iters = std::env::args()
+        .nth(3)
+        .map(|value| value.parse::<u64>().expect("invalid persistent iteration count"))
+        .unwrap_or(1);
 
     let mut uc = if do_x86_64 {
         Unicorn::new_with_data(Arch::X86, Mode::MODE_64, UnicornFuzzData::new(do_x86_64))
@@ -65,6 +70,19 @@ fn main() {
     let pc = 0x1000;
     uc.set_pc(pc).expect("fail to write pc");
 
+    if std::env::var_os("UNICORN_AFL_IJON").is_some() {
+        uc.add_code_hook(0x1000, 0x1000, |uc, _address, _size| {
+            let register = if uc.get_data().user_data {
+                RegisterX86::RDX
+            } else {
+                RegisterX86::EDX
+            };
+            let value = uc.reg_read(register).expect("fail to read IJON value");
+            unicornafl::ijon::uc_afl_ijon_max(0, value);
+        })
+        .expect("fail to add IJON hook");
+    }
+
     let exits = if do_x86_64 {
         vec![0x100b, 0x1011]
     } else {
@@ -75,5 +93,5 @@ fn main() {
     };
 
     let input_file = input_file.map(PathBuf::from);
-    afl_fuzz(uc, input_file, place_input_cb, exits, Some(1)).expect("fail to fuzz?")
+    afl_fuzz(uc, input_file, place_input_cb, exits, Some(persistent_iters)).expect("fail to fuzz?")
 }

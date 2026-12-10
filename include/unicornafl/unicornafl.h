@@ -38,6 +38,27 @@ typedef bool (*uc_afl_cb_validate_crash_t)(uc_engine* uc, uc_err unicorn_result,
 
 typedef uc_err (*uc_afl_fuzz_cb_t)(uc_engine *uc, void *data);
 
+UNICORNAFL_EXPORT
+void uc_afl_ijon_toggle(bool enabled);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_max(uint32_t address, uint64_t value);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_min(uint32_t address, uint64_t value);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_set(uint32_t address, uint8_t value);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_inc(uint32_t address, uint8_t value);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_xor_state(uint32_t value);
+
+UNICORNAFL_EXPORT
+void uc_afl_ijon_reset_state(void);
+
 //
 //  Start our fuzzer.
 //
