@@ -20,10 +20,10 @@ jobs:
               os: 'macos-latest'
             }
           - {
-              os: 'macos-13'
+              os: 'macos-15-intel'
             }
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: '🛠️ Set up Rust'
       uses: dtolnay/rust-toolchain@stable
@@ -31,10 +31,8 @@ jobs:
     - name: '🛠️ Set up dependency of AFL++ on Linux'
       if: ${{ contains(matrix.config.os, 'ubuntu') }}
       run: |
-        sudo apt update && sudo apt install -y llvm-16-dev clang-16 build-essential \
-        libtool libtool-bin libglib2.0-dev python3 make cmake automake meson ninja-build bison flex &&\
-        sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-16 0 && \
-        sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-16 0
+        sudo apt update && sudo apt install -y llvm-dev clang libclang-dev build-essential \
+        libtool libtool-bin libglib2.0-dev python3 make cmake automake meson ninja-build bison flex
     
     - name: '🛠️ Set up dependency of AFL++ on macOS'
       if: ${{ contains(matrix.config.os, 'macos') }}
@@ -54,7 +52,7 @@ jobs:
         cargo build --release --example sample --features env_logger
 
     - name: '🚧 AFLplusplus Checkout'
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         repository: 'AFLplusplus/AFLplusplus'
         ref: 'dev'
@@ -132,7 +130,7 @@ jobs:
   fmt-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Cargo fmt
         run: cargo fmt --check
 
@@ -141,6 +139,6 @@ jobs:
     steps:
       - name: Install taplo
         run: cargo install taplo-cli --locked
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Run taplo
         run: taplo format --check

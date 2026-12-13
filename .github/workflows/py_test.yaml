@@ -9,13 +9,13 @@ jobs:
     runs-on: ubuntu-latest
     name: Build
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: '🛠️ Set up Rust'
       uses: dtolnay/rust-toolchain@stable
 
     - name: '🛠️ Set up Python'
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: '3.11' 
 
@@ -27,10 +27,8 @@ jobs:
 
     - name: '🛠️ Set up dependency of AFL++'
       run: |
-        sudo apt update && sudo apt install -y llvm-16-dev clang-16 build-essential \
-        libtool libtool-bin libglib2.0-dev python3 make cmake automake meson ninja-build bison flex &&\
-        sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-16 0 && \
-        sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-16 0
+        sudo apt update && sudo apt install -y llvm-dev clang libclang-dev build-essential \
+        libtool libtool-bin libglib2.0-dev python3 make cmake automake meson ninja-build bison flex
 
     - name: '🚧 Install Maturin'
       run: |
@@ -41,10 +39,10 @@ jobs:
         source venv/bin/activate && maturin develop --release
 
     - name: '🚧 AFLplusplus Checkout'
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
-        repository: 'wtdcode/AFLplusplus' # Until merged into main
-        ref: 'uc-mode'
+        repository: 'AFLplusplus/AFLplusplus'
+        ref: 'dev'
         path: 'AFLplusplus'
 
     - name: '🚧 AFLplusplus Setup'
@@ -82,9 +80,9 @@ jobs:
             fi
         fi
 
-    - name: '🚧 Fuzz 8-byte cmplog for 180 seconds'
+    - name: '🚧 Fuzz 8-byte cmplog for up to 600 seconds'
       run: |
-        source venv/bin/activate && ./AFLplusplus/afl-fuzz -i ./input -o ./output-8 -b 1 -g 8 -G 8 -V 180 -c 0 -U -- python3 examples/sample.py @@ true
+        source venv/bin/activate && ./AFLplusplus/afl-fuzz -i ./input -o ./output-8 -b 1 -g 8 -G 8 -V 600 -c 0 -U -- python3 examples/sample.py @@ true
       env:
         AFL_BENCH_UNTIL_CRASH: 1
         AFL_NO_CRASH_README: 1
