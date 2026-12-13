@@ -61,8 +61,8 @@ pub fn child_fuzz<'a, D: 'a>(
     let mut shmem_provider = UnixShMemProvider::new()?;
 
     trace!("Mapping both input shm and coverage shm...");
-    let has_afl = libafl_targets::map_input_shared_memory(&mut shmem_provider).is_ok()
-        && libafl_targets::map_shared_memory(&mut shmem_provider).is_ok();
+    let has_afl = crate::shmem::map_input(&mut shmem_provider).is_ok()
+        && crate::shmem::map_coverage(&mut shmem_provider).is_ok();
 
     trace!("AFL detected: {has_afl}");
     if input_file.is_some() && has_afl {
@@ -106,7 +106,7 @@ pub fn child_fuzz<'a, D: 'a>(
         // will take effect.
         let cmp_policy;
         let has_cmplog = std::env::var("___AFL_EINS_ZWEI_POLIZEI___").is_ok()
-            && libafl_targets::map_cmplog_shared_memory(&mut shmem_provider).is_ok();
+            && crate::shmem::map_cmplog(&mut shmem_provider).is_ok();
         let has_cmpcov = std::env::var("UNICORN_AFL_CMPCOV").is_ok();
         if has_cmplog {
             if has_cmpcov {
