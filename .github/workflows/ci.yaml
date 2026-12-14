@@ -37,11 +37,6 @@ jobs:
       run: |
         sudo apt update && sudo apt install -y llvm-dev clang libclang-dev build-essential \
         libtool libtool-bin libglib2.0-dev python3 make cmake automake meson ninja-build bison flex
-    
-    - name: '🛠️ Set up dependency of AFL++ on macOS'
-      if: ${{ contains(matrix.config.os, 'macos') }}
-      run: |
-        brew install wget git make cmake llvm gdb coreutils
 
     - name: '🚧 Cargo test'
       run: |
