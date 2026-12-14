@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # https://github.com/Cryptex-github/ril-py/blob/main/.github/workflows/py-binding.yml
 jobs:
   build:
@@ -28,12 +32,12 @@ jobs:
           #     name: 'macos_x86_64'
           #   }
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
 
     - name: set up python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v6
       with:
-        python-version: '3.9'
+        python-version: '3.12'
 
     - name: set up rust
       uses: dtolnay/rust-toolchain@stable
@@ -52,13 +56,14 @@ jobs:
         echo "dir=$(pip cache dir)" >> $GITHUB_OUTPUT
     
     - name: Cache python dependencies
-      uses: actions/cache@v3
+      uses: actions/cache@v5
       with:
         path: ${{ steps.pip-cache.outputs.dir || steps.pip-cache-win.outputs.dir }}
         key: ${{ runner.os }}-pip-${{ matrix.config.python-version }}
   
     - name: install python dependencies
-      run: pip install -U setuptools wheel twine cibuildwheel platformdirs
+      # Pinned so that the cp38 target and its manylinux image don't go away under us
+      run: pip install -U setuptools wheel twine cibuildwheel==2.23.4 platformdirs
 
     - name: Display cibuildwheel cache dir
       id: cibuildwheel-cache
@@ -71,7 +76,7 @@ jobs:
       shell: python
 
     - name: Cache cibuildwheel tools
-      uses: actions/cache@v3
+      uses: actions/cache@v5
       with:
         path: ${{ steps.cibuildwheel-cache.outputs.dir }}
         key: ${{ runner.os }}-cibuildwheel-${{ matrix.config.python-version }}
@@ -113,7 +118,7 @@ jobs:
     - run: ${{ matrix.config.ls || 'ls -lh' }} wheelhouse/
 
     - name: '📤 Upload artifact'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: wheels
         path: wheelhouse/
@@ -123,9 +128,9 @@ jobs:
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags')
     steps:
-      - uses: actions/download-artifact@v2
+      - uses: actions/download-artifact@v7
         with:
-          name: artifact
+          name: wheels
           path: dist
 
       - name: '📦 Publish distribution to PyPI'
