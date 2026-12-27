@@ -185,8 +185,10 @@ where
                     error!("[!] The child's exit code could not be determined.");
                     return Err(libafl::Error::illegal_state("waitpid"));
                 }
-                // WIFSIGNALED(wifsignaled) == 1 -> tells AFL the child crashed
-                // (even though it's still alive for persistent mode)
+                // WIFSIGNALED(wifsignaled) == 1 -> tells AFL the child crashed.
+                // The child has exited, so the next spawn must fork a fresh
+                // child instead of writing to the dead child's parent pipe.
+                self.last_child_ret = afl_child_ret::EXITED;
                 Ok(self.wifsignaled)
             }
             afl_child_ret::EXITED => {
